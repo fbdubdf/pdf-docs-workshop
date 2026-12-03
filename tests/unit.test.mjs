@@ -1,0 +1,33 @@
+// 크롬 없이 도는 작은 시험: 쪽 번호 읽기, zip 묶기(한글 이름), 돌아간 쪽 좌표. 사용: node tests/unit.test.mjs
+import fs from 'node:fs'; import os from 'node:os'; import path from 'node:path'; import { execFileSync } from 'node:child_process';
+globalThis.document = { documentElement: { dataset: {} } };
+const L = await import('../public/assets/lib.js');
+let bad = 0, n = 0;
+const ok = (name, c, d = '') => { n++; if (!c) bad++; console.log((c ? 'ok   ' : 'FAIL ') + name + (d ? '  · ' + d : '')); };
+const err = (fn) => { try { fn(); return ''; } catch (e) { return e.message; } };
+ok('쪽 번호 "1-3, 5, 8-" (10쪽)', L.parseRanges('1-3, 5, 8-', 10).join() === '1,2,3,5,8,9,10');
+ok('쪽 번호 "-2,4~5" · 거꾸로 "7-6"', L.parseRanges('-2,4~5,7-6', 9).join() === '1,2,4,5,6,7');
+ok('쪽 번호 겹침은 한 번만', L.parseRanges('1,1,1-2', 3).join() === '1,2');
+ok('쪽 번호 범위 밖은 오류', /1부터 5/.test(err(() => L.parseRanges('6', 5))) && /1부터 5/.test(err(() => L.parseRanges('0', 5))));
+ok('쪽 번호 이상한 글자는 오류', /읽을 수 없/.test(err(() => L.parseRanges('1;2', 5))) && /읽을 수 없/.test(err(() => L.parseRanges('a-b', 5))) && /적어 주세요/.test(err(() => L.parseRanges(' ', 5))));
+ok('쪽 묶음 글자로', L.toRanges([5, 1, 2, 3, 9]) === '1-3, 5, 9');
+ok('파일 이름 손질', L.baseName('한글 파일 이름 시험.pdf') === '한글 파일 이름 시험' && L.baseName('a.b.PDF') === 'a.b' && L.baseName('') === '문서');
+const files = [{ name: '한글 이름-1.pdf', bytes: new Uint8Array([1, 2, 3, 4, 5]) }, { name: 'b/빈.txt', bytes: new Uint8Array(0) }, { name: 'big.bin', bytes: new Uint8Array(300000).fill(7) }];
+const zip = path.join(os.tmpdir(), 'docs-unit-' + process.pid + '.zip');
+fs.writeFileSync(zip, Buffer.from(await L.makeZip(files).arrayBuffer()));
+const got = JSON.parse(execFileSync('python3', ['-I', '-c', 'import sys,json,zipfile\nz=zipfile.ZipFile(sys.argv[1]);print(json.dumps([z.testzip(),[[i.filename,i.file_size,i.flag_bits&0x800] for i in z.infolist()],list(z.read("한글 이름-1.pdf"))]))', zip], { encoding: 'utf8' }));
+fs.unlinkSync(zip);
+ok('zip: 검사 통과·한글 이름·크기', got[0] === null && JSON.stringify(got[1]) === JSON.stringify([['한글 이름-1.pdf', 5, 2048], ['b/빈.txt', 0, 2048], ['big.bin', 300000, 2048]]) && got[2].join() === '1,2,3,4,5', JSON.stringify(got[1]));
+const page = (angle, w = 600, h = 800) => ({ getCropBox: () => ({ x: 10, y: 20, width: w, height: h }), getRotation: () => ({ angle }) });
+const near = (p, x, y) => Math.abs(p.x - x) < 1e-6 && Math.abs(p.y - y) < 1e-6;
+const v0 = L.visual(page(0)), v90 = L.visual(page(90)), v180 = L.visual(page(180)), v270 = L.visual(page(270));
+ok('좌표: 안 돌아간 쪽', v0.width === 600 && near(v0.map(0, 0), 10, 20));
+ok('좌표: 90도 — 보이는 왼쪽 아래 = 원래 오른쪽 아래', v90.width === 800 && v90.height === 600 && near(v90.map(0, 0), 610, 20) && near(v90.map(800, 600), 10, 820));
+ok('좌표: 180도 — 보이는 왼쪽 아래 = 원래 오른쪽 위', near(v180.map(0, 0), 610, 820));
+ok('좌표: 270도 — 보이는 왼쪽 아래 = 원래 왼쪽 위', near(v270.map(0, 0), 10, 820) && near(v270.map(800, 600), 610, 20));
+const c = L.placeCentered(v0, 300, 400, 100, 20, 0);
+ok('가운데 놓기: 안 돌린 상자', near(c, 10 + 250, 20 + 390) && c.angle === 0);
+const c9 = L.placeCentered(v90, 400, 300, 100, 20, 0);   // 보이는 한가운데 → 원래 좌표 (310, 420), 글자는 위쪽(+y)으로 진행
+ok('가운데 놓기: 90도 쪽', near(c9, 310 + 10, 420 - 50) && c9.angle === 90, JSON.stringify(c9));
+console.log('\n결과: ' + (n - bad) + ' / ' + n + ' 통과');
+process.exit(bad ? 1 : 0);
